@@ -43,6 +43,57 @@ The workflow pings `/health` every 10 minutes to keep Render Free awake, and enq
 2. **Run a mission:** GitHub → **Actions** → **Playwright Hops Cron** → **Run workflow** (use the GitHub Mobile app or Safari). Set `mode` = `dispatch`, `max_hops` = `1`, then run it. The log shows `HTTP 200` and the worker result. With `mode` = `enqueue`, HeartPulse runs it within about 2 minutes and sends an ntfy push.
 3. **Register a skill (optional):** POST [peer_sync_register_skill.json](peer_sync_register_skill.json) to `/bridge/peer-sync` with the header `x-api-key: <DUAL_BRIDGE_API_KEY>`. Look for `"status":"skill_saved"`.
 
+## 6. iPhone Shortcut (one tap from the Home Screen)
+
+Send a mission straight from your Home Screen and see the result.
+
+1. Open **Shortcuts** → tap **+** → **Add Action** → search **Get Contents of URL**.
+2. URL: `https://autonomous-body-machine.onrender.com/dispatch`
+3. Expand the action: Method **POST**. Add header `x-api-key` with your `DUAL_BRIDGE_API_KEY`.
+4. Request Body: **JSON**. Add these fields:
+   - `worker_type` = `playwright_scout` (Text)
+   - `target` = `https://example.com` (Text)
+   - `objective` = `Summarize this page` (Text)
+   - `max_hops` = `1` (Number)
+5. Add the action **Show Result**. It shows the JSON `WorkerResult`.
+6. Name the shortcut `Dispatch Body Worker`. Open it → share icon → **Add to Home Screen**.
+
+The first call after 15 quiet minutes can take up to 60 seconds while Render wakes. For background work, change the URL to `/enqueue`: HeartPulse runs the mission within about 2 minutes and sends an ntfy push.
+
+**Phone alerts (free):** install the **ntfy** app, tap `+`, enter your `NTFY_TOPIC`, tap **Subscribe**, and allow notifications. Keep the topic name private.
+
+## 7. Connect another AI (peer AI / MCP)
+
+Give [docs/other_ai_dual_bridge_prompt.md](docs/other_ai_dual_bridge_prompt.md) to another AI. It has the full contract, rules, and `curl` examples.
+
+- REST: `GET /bridge/handshake` (discovery), `POST /dispatch` (run now), `POST /enqueue` (queue), `POST /bridge/peer-sync` (skills, learnings, missions). Header `x-api-key` on all except `/health`.
+- MCP: `POST /mcp` (Streamable HTTP) with header `x-api-key`. Tools: `inspect_body_state`, `dispatch_worker`, `upgrade_worker_skill`, `trigger_lil_bots`.
+- Ready payloads: [peer_sync_register_skill.json](peer_sync_register_skill.json) and [peer_sync_bundle.json](peer_sync_bundle.json).
+- Interactive API docs: https://autonomous-body-machine.onrender.com/docs
+
+## 8. Optional: second keepalive with Cloudflare
+
+GitHub Actions can delay cron runs, and it pauses scheduled workflows after 60 days with no repo activity. A free Cloudflare Worker cron pings `/health` every 10 minutes on its own. Files: [cloudflare/keepalive_worker.js](cloudflare/keepalive_worker.js), [cloudflare/wrangler.toml](cloudflare/wrangler.toml). Steps: [cloudflare/README.md](cloudflare/README.md).
+
+## 9. Make memory last (persistent database)
+
+Render Free deletes `/app/body_memory.db` on every deploy and restart. Run history, learned skills, and directives reset. Three ways to keep the file:
+
+- **Free: Turso (hosted SQLite) or another hosted database.** Needs a small code change in `body_machine/memory.py` to read and write the remote database, plus a database URL and token in Render's Environment. Turso has a free tier: https://turso.tech.
+- **Free: Oracle Cloud Always Free VM.** Run the same Dockerfile on a VM with a disk mounted at `/app`. It never sleeps and keeps the file. The setup is longer.
+- **Paid: Render disk.** Render Free cannot attach a disk. On a paid instance, add a disk mounted at `/app` and keep `BODY_DB_PATH=/app/body_memory.db`.
+
+Not set up yet: pick one option before the Body stores data you care about.
+
+## 10. Runbook
+
+- **Rotate the bridge key:** change `DUAL_BRIDGE_API_KEY` in Render → Environment → **Save Changes**. Update the `DUAL_BRIDGE_API_KEY` GitHub Actions secret and the Shortcut header. The old key stops working at once.
+- **Check health:** GET https://autonomous-body-machine.onrender.com/health → `"status":"alive"`, `"brain_online":true`, and `beats` grows every minute.
+- **See the whole protocol:** GET `/bridge/handshake` with the `x-api-key` header, or open `/docs`.
+- **Redeploy:** push to `main`; Render deploys on its own. If the Blueprint page shows an old sync, tap **Manual sync**.
+- **Logs:** Render → your service → Logs. If `DUAL_BRIDGE_API_KEY` is missing at boot, the app prints a temporary key there; set the real value in Environment.
+- **Backups:** Render Free has no disk, so there is nothing to back up yet. After section 9, copy or export the database from its new home.
+
 ## Notes
 
 - Render Free sleeps after about 15 minutes without traffic (the cron wakes it). Its disk is temporary, so `body_memory.db` resets on restart or deploy.
