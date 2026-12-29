@@ -23,7 +23,7 @@ _STOPWORDS = frozenset(
     find discover collect gather search scout navigate open read extract summarize sumarise
     compare watch monitor track show list give about over more most very can all out up use
     using new top best latest high signal down across through per via not but also any each
-    other such than these those i we he she his her do does did done if else so no yes
+    other such than there these those i we he she his her do does did done if else so no yes
     me my us am http https www com org net html index www
     """.split()
 )
