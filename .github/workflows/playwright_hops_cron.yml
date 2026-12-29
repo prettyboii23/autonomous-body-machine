@@ -1,16 +1,22 @@
 name: Playwright Hops Cron
 
-# Free GitHub Actions cron for the Autonomous Body Machine.
-#   1. Every 10 minutes: GET /health (keepalive for Render Free; a free Cloudflare Worker cron can replace this).
+# Free GitHub Actions worker for the Autonomous Body Machine.
+#   1. Every 10 minutes: GET /health (keepalive for Render Free) and back up learned memory
+#      to the `memory` branch (skills + Brain directives; restored on the next boot).
 #   2. Every 6 hours: enqueue one Hops & Learn mission (hop_navigator) for HeartPulse.
-#   3. Manual runs (Actions -> Run workflow): choose any worker, target, objective, and enqueue/dispatch.
+#   3. Manual runs (GitHub Mobile or web: Actions -> Run workflow): choose any worker,
+#      target, objective, and enqueue/dispatch. No bridge key secret is required.
 #
-# Repository secrets (GitHub Mobile: Settings -> Secrets and variables -> Actions):
-#   BRIDGE_URL          = https://<your-service>.onrender.com   (no trailing slash)
-#   DUAL_BRIDGE_API_KEY = same value as DUAL_BRIDGE_API_KEY on the body service
+# Authentication: the job mints a short-lived GitHub OIDC token (permissions: id-token: write)
+# and sends it as "Authorization: Bearer <token>". The Body verifies the signature, audience
+# (autonomous-body-machine), repository, branch (refs/heads/main), and event (schedule or
+# workflow_dispatch). If the optional DUAL_BRIDGE_API_KEY secret exists, it is used instead.
+#
+# Repository secrets:
+#   BRIDGE_URL          = https://<your-service>.onrender.com   (no trailing slash)  [required]
+#   DUAL_BRIDGE_API_KEY = optional; when present it replaces GitHub OIDC
 # Optional repository variables: HOP_TARGET, HOP_OBJECTIVE, HOP_WORKER, HOP_SKILL_ID
 # Public repos use free GitHub-hosted Actions minutes; scheduled workflows pause after 60 days of repo inactivity.
-# Scheduled runs skip cleanly (no failure) while the two secrets are missing; manual runs fail fast.
 
 on:
   schedule:
@@ -58,7 +64,8 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
+  id-token: write
 
 concurrency:
   group: playwright-hops-cron
@@ -69,7 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Check bridge secrets
+      - name: Check bridge settings
         id: secrets
         env:
           BRIDGE_URL: ${{ secrets.BRIDGE_URL }}
@@ -77,17 +84,21 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [ -n "$BRIDGE_URL" ] && [ -n "$DUAL_BRIDGE_API_KEY" ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
+          if [ -z "$BRIDGE_URL" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Missing repository secret BRIDGE_URL"
+              exit 1
+            fi
+            echo "::notice::BRIDGE_URL is not set yet; skipping this scheduled run."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "::error::Missing repository secret BRIDGE_URL or DUAL_BRIDGE_API_KEY"
-            exit 1
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+          if [ -n "$DUAL_BRIDGE_API_KEY" ]; then
+            echo "has_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_key=false" >> "$GITHUB_OUTPUT"
           fi
-          # Scheduled runs skip cleanly until the Body is deployed and secrets are set.
-          echo "::notice::BRIDGE_URL / DUAL_BRIDGE_API_KEY are not set yet; skipping this scheduled run."
-          echo "ok=false" >> "$GITHUB_OUTPUT"
 
       - name: Wake body and check /health
         if: steps.secrets.outputs.ok == 'true'
@@ -106,6 +117,25 @@ jobs:
           done
           echo "::error::Body did not answer /health within two minutes"
           exit 1
+
+      - name: Mint GitHub OIDC token for the Bridge
+        id: oidc
+        if: steps.secrets.outputs.ok == 'true' && steps.secrets.outputs.has_key != 'true'
+        run: |
+          set -euo pipefail
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "::error::GitHub OIDC is not available for this job. Keep 'permissions: id-token: write' or set DUAL_BRIDGE_API_KEY."
+            exit 1
+          fi
+          response="$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=autonomous-body-machine")"
+          token="$(printf '%s' "$response" | jq -r '.value // empty')"
+          if [ -z "$token" ]; then
+            echo "::error::GitHub did not return an OIDC token"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+          echo "OIDC token minted (audience=autonomous-body-machine, valid only for this job)."
 
       - name: Resolve mission
         id: mission
@@ -140,7 +170,7 @@ jobs:
             max_hops="$INPUT_MAX_HOPS"
             mode="$INPUT_MODE"
           elif [ "$EVENT_SCHEDULE" = "*/10 * * * *" ]; then
-            run_hop="false"   # keepalive-only schedule
+            run_hop="false"   # keepalive + memory backup only
           fi
 
           case "$max_hops" in 1|2|3|4|5) ;; *) echo "::error::max_hops must be 1-5"; exit 1 ;; esac
@@ -162,6 +192,7 @@ jobs:
         env:
           BRIDGE_URL: ${{ secrets.BRIDGE_URL }}
           DUAL_BRIDGE_API_KEY: ${{ secrets.DUAL_BRIDGE_API_KEY }}
+          OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
           TARGET: ${{ steps.mission.outputs.target }}
           OBJECTIVE: ${{ steps.mission.outputs.objective }}
           WORKER: ${{ steps.mission.outputs.worker }}
@@ -183,13 +214,66 @@ jobs:
           else
             path="/enqueue"; timeout=60
           fi
+          if [ -n "${DUAL_BRIDGE_API_KEY:-}" ]; then
+            auth_header="x-api-key: $DUAL_BRIDGE_API_KEY"
+            echo "Auth: repository secret DUAL_BRIDGE_API_KEY"
+          elif [ -n "${OIDC_TOKEN:-}" ]; then
+            auth_header="Authorization: Bearer $OIDC_TOKEN"
+            echo "Auth: GitHub OIDC bearer token"
+          else
+            echo "::error::No authentication available (no key secret and no OIDC token)"
+            exit 1
+          fi
           echo "POST $base$path"
           echo "$payload" | jq -c '{worker_type, target, max_hops, metadata}'
           http_code="$(curl -sS --max-time "$timeout" -o /tmp/body_response.json -w '%{http_code}' \
             -X POST "$base$path" \
-            -H "x-api-key: $DUAL_BRIDGE_API_KEY" \
+            -H "$auth_header" \
             -H "Content-Type: application/json" \
             --data "$payload")"
           echo "HTTP $http_code"
           cat /tmp/body_response.json; echo
           [ "$http_code" -ge 200 ] && [ "$http_code" -lt 300 ] || { echo "::error::Bridge rejected the mission (HTTP $http_code)"; exit 1; }
+
+      - name: Back up learned memory to the memory branch
+        if: steps.secrets.outputs.ok == 'true'
+        env:
+          BRIDGE_URL: ${{ secrets.BRIDGE_URL }}
+          DUAL_BRIDGE_API_KEY: ${{ secrets.DUAL_BRIDGE_API_KEY }}
+          OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base="${BRIDGE_URL%/}"
+          if [ -n "${DUAL_BRIDGE_API_KEY:-}" ]; then
+            auth_header="x-api-key: $DUAL_BRIDGE_API_KEY"
+          elif [ -n "${OIDC_TOKEN:-}" ]; then
+            auth_header="Authorization: Bearer $OIDC_TOKEN"
+          else
+            echo "::warning::No auth available for the snapshot; skipping backup."
+            exit 0
+          fi
+          http_code="$(curl -sS --max-time 60 -o /tmp/snapshot.json -w '%{http_code}' \
+            -H "$auth_header" "$base/bridge/snapshot")"
+          if [ "$http_code" != "200" ]; then
+            echo "::warning::Snapshot endpoint returned HTTP $http_code; skipping backup."
+            exit 0
+          fi
+          jq -e '.schema == "abm-memory-snapshot/1"' /tmp/snapshot.json >/dev/null
+          work="$(mktemp -d)"
+          git -C "$work" init -q
+          git -C "$work" remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git -C "$work" fetch -q --depth=1 origin memory; then
+            git -C "$work" checkout -q -B memory FETCH_HEAD
+          else
+            git -C "$work" checkout -q --orphan memory
+          fi
+          cp /tmp/snapshot.json "$work/memory_snapshot.json"
+          git -C "$work" add memory_snapshot.json
+          if git -C "$work" diff --cached --quiet; then
+            echo "Memory snapshot unchanged; no commit needed."
+            exit 0
+          fi
+          git -C "$work" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Update memory snapshot"
+          git -C "$work" push -q origin memory
+          echo "Memory snapshot saved to the memory branch."
