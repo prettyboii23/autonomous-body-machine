@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -259,15 +260,45 @@ def create_app(config: BodyConfig | None = None) -> FastAPI:
         except Exception as exc:
             logger.warning("Memory snapshot restore skipped: %s", exc)
 
+    keepalive_state: dict[str, Any] = {"enabled": False, "pings": 0}
+
+    async def self_keepalive_loop() -> None:
+        """Ping our own public /health so Render Free stays awake even if GitHub cron is late."""
+        base = (config.public_base_url or "").strip().rstrip("/")
+        interval = float(config.self_keepalive_sec)
+        if not base or interval <= 0:
+            return
+        keepalive_state["enabled"] = True
+        url = f"{base}/health"
+        logger.info("Self keepalive enabled: GET %s every %ss.", url, int(interval))
+        async with httpx2.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            while True:
+                try:
+                    await asyncio.sleep(interval)
+                    response = await client.get(url)
+                    keepalive_state["pings"] += 1
+                    if response.status_code != 200:
+                        logger.warning("Self keepalive got HTTP %s", response.status_code)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Self keepalive ping skipped: %s", exc)
+
     @asynccontextmanager
     async def body_lifespan(_: FastAPI):
         await memory.init()
         await restore_memory_snapshot()
         await heart.start()
+        keepalive_task = asyncio.create_task(self_keepalive_loop(), name="self_keepalive")
         try:
             async with mcp_http_app.lifespan(_):
                 yield
         finally:
+            keepalive_task.cancel()
+            try:
+                await keepalive_task
+            except asyncio.CancelledError:
+                pass
             await heart.stop()
             await memory.close()
 
@@ -316,6 +347,8 @@ def create_app(config: BodyConfig | None = None) -> FastAPI:
             "brain_online": brain.online,
             "ntfy_configured": bool(config.ntfy_topic),
             "github_oidc": oidc_guard.enabled,
+            "self_keepalive": bool(keepalive_state["enabled"]),
+            "self_keepalive_pings": int(keepalive_state["pings"]),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
