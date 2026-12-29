@@ -1,0 +1,43 @@
+# Render Blueprint — free plan only ($0, no card).
+# Deploy from iPhone 16: Render Dashboard -> New -> Blueprint -> pick this repo.
+# Set the three secret values (DUAL_BRIDGE_API_KEY, GEMINI_API_KEY, NTFY_TOPIC) in the Render dashboard.
+#
+# Notes:
+# - Render Free spins down after ~15 minutes without traffic; .github/workflows/playwright_hops_cron.yml
+#   pings /health every 10 minutes to keep it awake (or use a free Cloudflare Worker cron).
+# - Render Free has an ephemeral filesystem, so body_memory.db resets on deploy/restart.
+#   For a permanent brain file, run the same Dockerfile on Oracle Cloud Always Free (volume at /app)
+#   or attach a persistent disk on a paid plan.
+services:
+  - type: web
+    name: autonomous-body-machine
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: DUAL_BRIDGE_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: NTFY_TOPIC
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: GOOGLE_GENAI_USE_VERTEXAI
+        value: "FALSE"
+      - key: HEART_INTERVAL_SEC
+        value: "60"
+      - key: HEART_BATCH_SIZE
+        value: "3"
+      - key: OPTIMIZER_EVERY_BEATS
+        value: "5"
+      - key: MAX_CONCURRENT_WORKERS
+        value: "3"
+      - key: PLAYWRIGHT_MAX_CONCURRENT
+        value: "1"
+      - key: BODY_DB_PATH
+        value: /app/body_memory.db

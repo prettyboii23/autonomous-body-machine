@@ -1,0 +1,182 @@
+name: Playwright Hops Cron
+
+# Free GitHub Actions cron for the Autonomous Body Machine.
+#   1. Every 10 minutes: GET /health (keepalive for Render Free; a free Cloudflare Worker cron can replace this).
+#   2. Every 6 hours: enqueue one Hops & Learn mission (hop_navigator) for HeartPulse.
+#   3. Manual runs (Actions -> Run workflow): choose any worker, target, objective, and enqueue/dispatch.
+#
+# Repository secrets (GitHub Mobile: Settings -> Secrets and variables -> Actions):
+#   BRIDGE_URL          = https://<your-service>.onrender.com   (no trailing slash)
+#   DUAL_BRIDGE_API_KEY = same value as DUAL_BRIDGE_API_KEY on the body service
+# Optional repository variables: HOP_TARGET, HOP_OBJECTIVE, HOP_WORKER, HOP_SKILL_ID
+# Public repos use free GitHub-hosted Actions minutes; scheduled workflows pause after 60 days of repo inactivity.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Target URL or endpoint"
+        required: true
+        default: "https://news.ycombinator.com"
+        type: string
+      objective:
+        description: "Mission objective"
+        required: true
+        default: "Discover high-signal pages about autonomous AI agents and agent memory"
+        type: string
+      worker_type:
+        description: "Worker type"
+        required: true
+        default: "hop_navigator"
+        type: choice
+        options:
+          - hop_navigator
+          - playwright_scout
+          - api_webhook
+          - synthesizer
+      max_hops:
+        description: "Max hops (1-5)"
+        required: true
+        default: "3"
+        type: string
+      mode:
+        description: "enqueue (HeartPulse runs it) or dispatch (run now)"
+        required: true
+        default: "enqueue"
+        type: choice
+        options:
+          - enqueue
+          - dispatch
+      skill_id:
+        description: "Optional skill_id (empty = active skill for worker_type)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: playwright-hops-cron
+  cancel-in-progress: false
+
+jobs:
+  wake-and-hop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check bridge secrets
+        env:
+          BRIDGE_URL: ${{ secrets.BRIDGE_URL }}
+          DUAL_BRIDGE_API_KEY: ${{ secrets.DUAL_BRIDGE_API_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$BRIDGE_URL" ] || { echo "::error::Missing repository secret BRIDGE_URL"; exit 1; }
+          [ -n "$DUAL_BRIDGE_API_KEY" ] || { echo "::error::Missing repository secret DUAL_BRIDGE_API_KEY"; exit 1; }
+
+      - name: Wake body and check /health
+        env:
+          BRIDGE_URL: ${{ secrets.BRIDGE_URL }}
+        run: |
+          set -euo pipefail
+          base="${BRIDGE_URL%/}"
+          for attempt in $(seq 1 24); do
+            if curl -fsS --max-time 20 "$base/health" -o /tmp/health.json; then
+              echo "Body is awake: $(cat /tmp/health.json)"
+              exit 0
+            fi
+            echo "Wake attempt $attempt/24 failed; retrying in 5s..."
+            sleep 5
+          done
+          echo "::error::Body did not answer /health within two minutes"
+          exit 1
+
+      - name: Resolve mission
+        id: mission
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_OBJECTIVE: ${{ inputs.objective }}
+          INPUT_WORKER: ${{ inputs.worker_type }}
+          INPUT_MAX_HOPS: ${{ inputs.max_hops }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_SKILL_ID: ${{ inputs.skill_id }}
+          VAR_TARGET: ${{ vars.HOP_TARGET }}
+          VAR_OBJECTIVE: ${{ vars.HOP_OBJECTIVE }}
+          VAR_WORKER: ${{ vars.HOP_WORKER }}
+          VAR_SKILL_ID: ${{ vars.HOP_SKILL_ID }}
+        run: |
+          set -euo pipefail
+          target="${VAR_TARGET:-https://news.ycombinator.com}"
+          objective="${VAR_OBJECTIVE:-Discover high-signal pages about autonomous AI agents and agent memory}"
+          worker="${VAR_WORKER:-hop_navigator}"
+          skill_id="${VAR_SKILL_ID:-}"
+          max_hops="3"
+          mode="enqueue"
+          run_hop="true"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            target="$INPUT_TARGET"
+            objective="$INPUT_OBJECTIVE"
+            worker="$INPUT_WORKER"
+            skill_id="$INPUT_SKILL_ID"
+            max_hops="$INPUT_MAX_HOPS"
+            mode="$INPUT_MODE"
+          elif [ "$EVENT_SCHEDULE" = "*/10 * * * *" ]; then
+            run_hop="false"   # keepalive-only schedule
+          fi
+
+          case "$max_hops" in 1|2|3|4|5) ;; *) echo "::error::max_hops must be 1-5"; exit 1 ;; esac
+          case "$worker" in hop_navigator|playwright_scout|api_webhook|synthesizer) ;; *) echo "::error::Unknown worker_type: $worker"; exit 1 ;; esac
+          case "$mode" in enqueue|dispatch) ;; *) echo "::error::Unknown mode: $mode"; exit 1 ;; esac
+
+          {
+            echo "run_hop=$run_hop"
+            echo "max_hops=$max_hops"
+            echo "mode=$mode"
+            echo "target<<__TARGET__"; echo "$target"; echo "__TARGET__"
+            echo "objective<<__OBJECTIVE__"; echo "$objective"; echo "__OBJECTIVE__"
+            echo "worker<<__WORKER__"; echo "$worker"; echo "__WORKER__"
+            echo "skill_id<<__SKILL__"; echo "$skill_id"; echo "__SKILL__"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Enqueue or dispatch mission
+        if: steps.mission.outputs.run_hop == 'true'
+        env:
+          BRIDGE_URL: ${{ secrets.BRIDGE_URL }}
+          DUAL_BRIDGE_API_KEY: ${{ secrets.DUAL_BRIDGE_API_KEY }}
+          TARGET: ${{ steps.mission.outputs.target }}
+          OBJECTIVE: ${{ steps.mission.outputs.objective }}
+          WORKER: ${{ steps.mission.outputs.worker }}
+          MAX_HOPS: ${{ steps.mission.outputs.max_hops }}
+          MODE: ${{ steps.mission.outputs.mode }}
+          SKILL_ID: ${{ steps.mission.outputs.skill_id }}
+        run: |
+          set -euo pipefail
+          base="${BRIDGE_URL%/}"
+          payload="$(jq -n \
+            --arg worker_type "$WORKER" \
+            --arg target "$TARGET" \
+            --arg objective "$OBJECTIVE" \
+            --argjson max_hops "$MAX_HOPS" \
+            --arg skill_id "$SKILL_ID" \
+            '{worker_type: $worker_type, target: $target, objective: $objective, max_hops: $max_hops, metadata: (if $skill_id != "" then {skill_id: $skill_id} else {} end)}')"
+          if [ "$MODE" = "dispatch" ]; then
+            path="/dispatch"; timeout=240
+          else
+            path="/enqueue"; timeout=60
+          fi
+          echo "POST $base$path"
+          echo "$payload" | jq -c '{worker_type, target, max_hops, metadata}'
+          http_code="$(curl -sS --max-time "$timeout" -o /tmp/body_response.json -w '%{http_code}' \
+            -X POST "$base$path" \
+            -H "x-api-key: $DUAL_BRIDGE_API_KEY" \
+            -H "Content-Type: application/json" \
+            --data "$payload")"
+          echo "HTTP $http_code"
+          cat /tmp/body_response.json; echo
+          [ "$http_code" -ge 200 ] && [ "$http_code" -lt 300 ] || { echo "::error::Bridge rejected the mission (HTTP $http_code)"; exit 1; }
