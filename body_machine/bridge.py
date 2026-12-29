@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
+import httpx2
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastmcp import FastMCP
@@ -36,6 +37,8 @@ from .contracts import (
 )
 from .heart import HeartPulse
 from .memory import BodyMemoryStore, utc_now
+from .oidc import GitHubOidcGuard
+from .snapshots import export_snapshot, import_snapshot
 from .workers import WorkerPool
 
 logging.basicConfig(
@@ -68,23 +71,35 @@ class BridgeAuthGuard:
 
 
 class ApiKeyASGIMiddleware:
-    """Pure ASGI guard for the mounted FastMCP app: every /mcp request needs x-api-key."""
+    """Pure ASGI guard for /mcp: every request needs x-api-key or a GitHub OIDC bearer token."""
 
-    def __init__(self, app: Any, auth_guard: BridgeAuthGuard) -> None:
+    def __init__(
+        self,
+        app: Any,
+        auth_guard: BridgeAuthGuard,
+        oidc_guard: GitHubOidcGuard | None = None,
+    ) -> None:
         self.app = app
         self.auth_guard = auth_guard
+        self.oidc_guard = oidc_guard
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] == "http":
             provided: str | None = None
+            authorization: str | None = None
             for key, value in scope.get("headers", []):
-                if key.lower() == b"x-api-key":
+                lower = key.lower()
+                if lower == b"x-api-key":
                     provided = value.decode("latin-1")
-                    break
-            if not self.auth_guard.verify(provided):
-                payload = json.dumps({"detail": "Invalid or missing x-api-key for /mcp"}).encode(
-                    "utf-8"
-                )
+                elif lower == b"authorization":
+                    authorization = value.decode("latin-1")
+            authorized = self.auth_guard.verify(provided)
+            if not authorized and self.oidc_guard is not None:
+                authorized = self.oidc_guard.verify_authorization(authorization)
+            if not authorized:
+                payload = json.dumps(
+                    {"detail": "Invalid or missing x-api-key or GitHub OIDC token for /mcp"}
+                ).encode("utf-8")
                 await send(
                     {
                         "type": "http.response.start",
@@ -118,6 +133,9 @@ def create_app(config: BodyConfig | None = None) -> FastAPI:
     lil_bots = MicroOptimizerBots(memory, brain, config)
     heart = HeartPulse(memory, workers, lil_bots, config)
     auth_guard = BridgeAuthGuard(config.bridge_api_key)
+    oidc_guard = GitHubOidcGuard(
+        config.github_oidc_audience, config.github_oidc_repository, config.github_oidc_ref
+    )
 
     # ------------------------------------------------------------------
     # Bridge B: FastMCP 4.2.x server (Streamable HTTP, mounted at /mcp)
@@ -218,11 +236,33 @@ def create_app(config: BodyConfig | None = None) -> FastAPI:
         return {"upgrades": upgrades, "bots": list(lil_bots.bot_names)}
 
     mcp_http_app = mcp_bridge.http_app(path="/mcp")
-    guarded_mcp_app = ApiKeyASGIMiddleware(mcp_http_app, auth_guard)
+    guarded_mcp_app = ApiKeyASGIMiddleware(mcp_http_app, auth_guard, oidc_guard)
+
+    async def restore_memory_snapshot() -> None:
+        """Merge learned skills/directives from the public backup file after a fresh deploy."""
+        url = (config.memory_snapshot_url or "").strip()
+        if not url or url.lower() in {"off", "none", "disabled", "false"}:
+            return
+        try:
+            async with httpx2.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+                response = await client.get(url)
+            if response.status_code == 404:
+                logger.info("Memory snapshot not available yet at %s; starting fresh.", url)
+                return
+            response.raise_for_status()
+            counts = await import_snapshot(memory, response.json())
+            logger.info(
+                "Memory snapshot merged (skills=%s, directives=%s).",
+                counts["skills"],
+                counts["directives"],
+            )
+        except Exception as exc:
+            logger.warning("Memory snapshot restore skipped: %s", exc)
 
     @asynccontextmanager
     async def body_lifespan(_: FastAPI):
         await memory.init()
+        await restore_memory_snapshot()
         await heart.start()
         try:
             async with mcp_http_app.lifespan(_):
@@ -253,9 +293,15 @@ def create_app(config: BodyConfig | None = None) -> FastAPI:
         allow_headers=["*"],
     )
 
-    def require_bridge_key(x_api_key: str | None = Header(default=None)) -> None:
-        if not auth_guard.verify(x_api_key):
-            raise HTTPException(status_code=401, detail="Invalid or missing x-api-key")
+    def require_bridge_key(
+        x_api_key: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> None:
+        if auth_guard.verify(x_api_key):
+            return
+        if oidc_guard.verify_authorization(authorization):
+            return
+        raise HTTPException(status_code=401, detail="Invalid or missing x-api-key")
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -268,6 +314,8 @@ def create_app(config: BodyConfig | None = None) -> FastAPI:
             "queued": snapshot.queued_missions,
             "processed": snapshot.completed_missions + snapshot.failed_missions,
             "brain_online": brain.online,
+            "ntfy_configured": bool(config.ntfy_topic),
+            "github_oidc": oidc_guard.enabled,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
@@ -289,11 +337,15 @@ def create_app(config: BodyConfig | None = None) -> FastAPI:
                         "Actions: register_skill, patch_skill, enqueue_mission, inject_learning. "
                         "Header: x-api-key."
                     ),
+                    "GET /bridge/snapshot": (
+                        "Durable skills + Brain directives snapshot for memory backup. Header: "
+                        "x-api-key or Authorization: Bearer <GitHub Actions OIDC token>."
+                    ),
                 },
                 "mcp_bridge": {
                     "url": "/mcp",
                     "transport": "FastMCP 4.2.11 Streamable HTTP",
-                    "auth_header": "x-api-key",
+                    "auth_header": "x-api-key or GitHub OIDC bearer token",
                     "tools": [
                         "inspect_body_state",
                         "dispatch_worker",
@@ -319,6 +371,11 @@ def create_app(config: BodyConfig | None = None) -> FastAPI:
                 "model": brain.model_id,
             },
         }
+
+    @app.get("/bridge/snapshot", dependencies=[Depends(require_bridge_key)])
+    async def bridge_snapshot() -> dict[str, Any]:
+        """Export durable learning (skills + Brain directives) for the memory backup workflow."""
+        return await export_snapshot(memory)
 
     @app.post("/dispatch", dependencies=[Depends(require_bridge_key)])
     async def dispatch_now(mission: MissionRequest) -> WorkerResult:

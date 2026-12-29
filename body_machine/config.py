@@ -74,6 +74,15 @@ class BodyConfig(StrictModel):
     bot_lookback_runs: int = Field(default=60, ge=5, le=500)
     bot_selector_lookback_hours: int = Field(default=24, ge=1, le=168)
     bot_max_skills_per_cycle: int = Field(default=3, ge=1, le=10)
+    # Zero-key workaround: workflows in this repo authenticate with short-lived GitHub OIDC.
+    github_oidc_audience: str = "autonomous-body-machine"
+    github_oidc_repository: str = "prettyboii23/autonomous-body-machine"
+    github_oidc_ref: str = "refs/heads/main"
+    # Zero-account persistence workaround: restore learned skills/directives from a public backup file.
+    memory_snapshot_url: str = (
+        "https://raw.githubusercontent.com/prettyboii23/autonomous-body-machine/"
+        "memory/memory_snapshot.json"
+    )
 
 
 def load_config() -> BodyConfig:
@@ -101,4 +110,14 @@ def load_config() -> BodyConfig:
         bot_lookback_runs=_env_int("BOT_LOOKBACK_RUNS", 60),
         bot_selector_lookback_hours=_env_int("BOT_SELECTOR_LOOKBACK_HOURS", 24),
         bot_max_skills_per_cycle=_env_int("BOT_MAX_SKILLS_PER_CYCLE", 3),
+        github_oidc_audience=os.getenv("GITHUB_OIDC_AUDIENCE", "autonomous-body-machine"),
+        github_oidc_repository=os.getenv(
+            "GITHUB_OIDC_REPOSITORY", "prettyboii23/autonomous-body-machine"
+        ),
+        github_oidc_ref=os.getenv("GITHUB_OIDC_REF", "refs/heads/main"),
+        memory_snapshot_url=os.getenv(
+            "MEMORY_SNAPSHOT_URL",
+            "https://raw.githubusercontent.com/prettyboii23/autonomous-body-machine/"
+            "memory/memory_snapshot.json",
+        ),
     )
