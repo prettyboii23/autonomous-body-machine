@@ -17,11 +17,13 @@ name: Playwright Hops Cron
 #   DUAL_BRIDGE_API_KEY = optional; when present it replaces GitHub OIDC
 # Optional repository variables: HOP_TARGET, HOP_OBJECTIVE, HOP_WORKER, HOP_SKILL_ID
 # Public repos use free GitHub-hosted Actions minutes; scheduled workflows pause after 60 days of repo inactivity.
+# Cron minutes are shifted off :00 (minutes 3, 13, ... and 6-hour runs at :07) because GitHub
+# delays or drops scheduled runs that fire at the start of an hour.
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
-    - cron: "0 */6 * * *"
+    - cron: "3-58/10 * * * *"
+    - cron: "7 */6 * * *"
   workflow_dispatch:
     inputs:
       target:
@@ -169,7 +171,7 @@ jobs:
             skill_id="$INPUT_SKILL_ID"
             max_hops="$INPUT_MAX_HOPS"
             mode="$INPUT_MODE"
-          elif [ "$EVENT_SCHEDULE" = "*/10 * * * *" ]; then
+          elif [ "$EVENT_SCHEDULE" = "3-58/10 * * * *" ]; then
             run_hop="false"   # keepalive + memory backup only
           fi
 

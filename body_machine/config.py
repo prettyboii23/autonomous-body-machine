@@ -83,6 +83,10 @@ class BodyConfig(StrictModel):
         "https://raw.githubusercontent.com/prettyboii23/autonomous-body-machine/"
         "memory/memory_snapshot.json"
     )
+    # Zero-account keepalive workaround: Render Free sleeps after 15 min without inbound traffic.
+    # When Render sets RENDER_EXTERNAL_URL (or PUBLIC_BASE_URL is given), the Body pings its own /health.
+    public_base_url: str = ""
+    self_keepalive_sec: float = Field(default=600.0, ge=0.0, le=86400.0)
 
 
 def load_config() -> BodyConfig:
@@ -120,4 +124,8 @@ def load_config() -> BodyConfig:
             "https://raw.githubusercontent.com/prettyboii23/autonomous-body-machine/"
             "memory/memory_snapshot.json",
         ),
+        public_base_url=(
+            os.getenv("PUBLIC_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or ""
+        ).strip(),
+        self_keepalive_sec=_env_float("SELF_KEEPALIVE_SEC", 600.0),
     )
