@@ -1,6 +1,11 @@
 # Render Blueprint — free plan only ($0, no card).
 # Deploy from iPhone 16: Render Dashboard -> New -> Blueprint -> pick this repo.
-# Set the three secret values (DUAL_BRIDGE_API_KEY, GEMINI_API_KEY, NTFY_TOPIC) in the Render dashboard.
+# Set the two secret values (DUAL_BRIDGE_API_KEY, NTFY_TOPIC) in the Render dashboard.
+# An AI brain key is optional: without one the Body runs on built-in offline rules.
+# Add an AI key later in Render -> your service -> Environment:
+#   - OPENROUTER_API_KEY = free key from https://openrouter.ai/settings/keys (no card; model defaults to openrouter/free)
+#     or LLM_API_KEY + LLM_BASE_URL + LLM_MODEL for any OpenAI-compatible provider
+#   - GEMINI_API_KEY = free Google AI Studio key (some Google accounts are asked for billing verification)
 #
 # Notes:
 # - Render Free spins down after ~15 minutes without traffic; .github/workflows/playwright_hops_cron.yml
@@ -21,10 +26,10 @@ services:
     envVars:
       - key: DUAL_BRIDGE_API_KEY
         sync: false
-      - key: GEMINI_API_KEY
-        sync: false
       - key: NTFY_TOPIC
         sync: false
+      # Optional AI keys are left out here so Blueprint creation asks for only two values.
+      # Add GEMINI_API_KEY or OPENROUTER_API_KEY (or LLM_API_KEY/LLM_BASE_URL/LLM_MODEL) in the Render dashboard.
       - key: GEMINI_MODEL
         value: gemini-2.5-flash
       - key: GOOGLE_GENAI_USE_VERTEXAI

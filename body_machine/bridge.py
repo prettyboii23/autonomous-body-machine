@@ -139,7 +139,8 @@ def create_app(config: BodyConfig | None = None) -> FastAPI:
             "brain": {
                 "online": brain.online,
                 "circuit_open": brain.circuit_open,
-                "model": config.gemini_model,
+                "backend": brain.backend,
+                "model": brain.model_id,
             },
             "skills": [skill.model_dump() for skill in await memory.list_skills()],
             "brain_directives": await memory.get_recent_directives(limit=10),
@@ -314,7 +315,8 @@ def create_app(config: BodyConfig | None = None) -> FastAPI:
             "brain": {
                 "online": brain.online,
                 "circuit_open": brain.circuit_open,
-                "model": config.gemini_model,
+                "backend": brain.backend,
+                "model": brain.model_id,
             },
         }
 
