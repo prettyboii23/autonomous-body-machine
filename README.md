@@ -39,14 +39,15 @@ Open https://github.com/prettyboii23/autonomous-body-machine/settings/secrets/ac
 
 The workflow:
 
-- pings `/health` every 10 minutes to keep Render Free awake,
+- pings `/health` every 10 minutes to keep Render Free awake. Minutes are 3, 13, 23, ... UTC, not `:00`, because GitHub delays or drops runs at the start of an hour,
+- also: the Body pings its own `/health` every 10 minutes when Render sets `RENDER_EXTERNAL_URL` (automatic), so it stays awake even if GitHub cron is late. `/health` shows `self_keepalive` and `self_keepalive_pings`,
 - backs up learned memory (skills + Brain directives) to the `memory` branch whenever it changes,
-- enqueues one Hops & Learn mission every 6 hours,
+- enqueues one Hops & Learn mission every 6 hours (00:07 and 06:07 UTC),
 - runs any mission by hand with **Run workflow** (GitHub Mobile or web).
 
 ## 5. Quick test
 
-1. **Health:** open https://autonomous-body-machine.onrender.com/health. Wait up to a minute for the free service to wake. Look for `"status":"alive"`. `brain_online` is `true` with OpenRouter or Gemini, and `false` with offline rules.
+1. **Health:** open https://autonomous-body-machine.onrender.com/health. Wait up to a minute for the free service to wake. Look for `"status":"alive"`. `brain_online` is `true` with OpenRouter or Gemini, and `false` with offline rules. `self_keepalive` is `true` on Render, and `self_keepalive_pings` grows every 10 minutes.
 2. **Run a mission:** GitHub → **Actions** → **Playwright Hops Cron** → **Run workflow** (use the GitHub Mobile app or Safari). Set `mode` = `dispatch`, `max_hops` = `1`, then run it. The log shows `HTTP 200` and the worker result. With `mode` = `enqueue`, HeartPulse runs it within about 2 minutes and sends an ntfy push.
 3. **Register a skill (optional):** POST [peer_sync_register_skill.json](peer_sync_register_skill.json) to `/bridge/peer-sync` with the header `x-api-key: <DUAL_BRIDGE_API_KEY>`. Look for `"status":"skill_saved"`.
 
