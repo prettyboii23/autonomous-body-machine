@@ -10,6 +10,7 @@ name: Playwright Hops Cron
 #   DUAL_BRIDGE_API_KEY = same value as DUAL_BRIDGE_API_KEY on the body service
 # Optional repository variables: HOP_TARGET, HOP_OBJECTIVE, HOP_WORKER, HOP_SKILL_ID
 # Public repos use free GitHub-hosted Actions minutes; scheduled workflows pause after 60 days of repo inactivity.
+# Scheduled runs skip cleanly (no failure) while the two secrets are missing; manual runs fail fast.
 
 on:
   schedule:
@@ -69,15 +70,27 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check bridge secrets
+        id: secrets
         env:
           BRIDGE_URL: ${{ secrets.BRIDGE_URL }}
           DUAL_BRIDGE_API_KEY: ${{ secrets.DUAL_BRIDGE_API_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          [ -n "$BRIDGE_URL" ] || { echo "::error::Missing repository secret BRIDGE_URL"; exit 1; }
-          [ -n "$DUAL_BRIDGE_API_KEY" ] || { echo "::error::Missing repository secret DUAL_BRIDGE_API_KEY"; exit 1; }
+          if [ -n "$BRIDGE_URL" ] && [ -n "$DUAL_BRIDGE_API_KEY" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "::error::Missing repository secret BRIDGE_URL or DUAL_BRIDGE_API_KEY"
+            exit 1
+          fi
+          # Scheduled runs skip cleanly until the Body is deployed and secrets are set.
+          echo "::notice::BRIDGE_URL / DUAL_BRIDGE_API_KEY are not set yet; skipping this scheduled run."
+          echo "ok=false" >> "$GITHUB_OUTPUT"
 
       - name: Wake body and check /health
+        if: steps.secrets.outputs.ok == 'true'
         env:
           BRIDGE_URL: ${{ secrets.BRIDGE_URL }}
         run: |
@@ -145,7 +158,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Enqueue or dispatch mission
-        if: steps.mission.outputs.run_hop == 'true'
+        if: steps.secrets.outputs.ok == 'true' && steps.mission.outputs.run_hop == 'true'
         env:
           BRIDGE_URL: ${{ secrets.BRIDGE_URL }}
           DUAL_BRIDGE_API_KEY: ${{ secrets.DUAL_BRIDGE_API_KEY }}
