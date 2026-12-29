@@ -56,6 +56,9 @@ class BodyConfig(StrictModel):
     gemini_model: str = "gemini-2.5-flash"
     gemini_api_key: str = ""
     bridge_api_key: str = ""
+    llm_base_url: str = "https://openrouter.ai/api/v1"
+    llm_api_key: str = ""
+    llm_model: str = "openrouter/free"
     heart_interval_sec: float = Field(default=60.0, ge=0.5)
     heart_batch_size: int = Field(default=3, ge=1, le=12)
     optimizer_every_beats: int = Field(default=5, ge=1)
@@ -80,6 +83,9 @@ def load_config() -> BodyConfig:
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
         gemini_api_key=resolve_secret("GEMINI_API_KEY"),
         bridge_api_key=resolve_secret("DUAL_BRIDGE_API_KEY"),
+        llm_base_url=os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
+        llm_api_key=resolve_secret("LLM_API_KEY") or resolve_secret("OPENROUTER_API_KEY"),
+        llm_model=os.getenv("LLM_MODEL", "openrouter/free"),
         heart_interval_sec=_env_float("HEART_INTERVAL_SEC", 60.0),
         heart_batch_size=_env_int("HEART_BATCH_SIZE", 3),
         optimizer_every_beats=_env_int("OPTIMIZER_EVERY_BEATS", 5),
